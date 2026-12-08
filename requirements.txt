@@ -1,0 +1,8 @@
+streamlit>=1.40
+numpy
+pypdf
+scikit-learn
+sentence-transformers
+python-dotenv
+openai
+pytest
