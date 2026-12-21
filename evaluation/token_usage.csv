@@ -1,0 +1,14 @@
+timestamp,model,input_tokens,output_tokens,total_tokens,estimated_cost
+2026-12-18T17:37:37.223279,test-model,100,50,150,not configured
+2026-12-18T17:37:37.228490,test-model,1000,500,1500,0.002
+2026-12-18T20:05:08.960728,test-model,100,50,150,not configured
+2026-12-18T20:05:08.976717,test-model,1000,500,1500,0.002
+2026-12-18T20:10:18.592469,local-rag-estimate,630,34,664,not configured
+2026-12-18T20:13:45.344083,local-rag-estimate,654,34,688,not configured
+2026-12-18T20:14:06.726205,local-rag-estimate,656,34,690,not configured
+2026-12-18T20:16:29.111498,local-rag-estimate,656,34,690,not configured
+2026-12-18T20:59:58.581137,local-rag-estimate,229,34,263,not configured
+2026-12-19T19:49:16.335982,local-rag-estimate,365,34,399,not configured
+2026-12-19T19:49:32.200955,local-rag-estimate,509,34,543,not configured
+2026-12-19T19:50:38.000008,local-rag-estimate,191,34,225,not configured
+2026-12-19T19:53:40.255028,local-rag-estimate,654,34,688,not configured
