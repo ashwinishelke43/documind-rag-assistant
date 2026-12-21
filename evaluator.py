@@ -1,65 +1,56 @@
+"""Small routing/safety evaluation for the DocuMind capstone."""
 
 import json
 from pathlib import Path
 from guardrails import check_request
 
 
-def run_evaluation():
+def run_evaluation() -> dict:
     dataset_path = Path(__file__).parent / "evaluation" / "eval_dataset.json"
-
-    with open(dataset_path, "r", encoding="utf-8") as file:
+    with dataset_path.open("r", encoding="utf-8") as file:
         dataset = json.load(file)
 
-    total = len(dataset)
-    correct = 0
     results = []
+    correct = 0
 
     for item in dataset:
         question = item["question"]
         expected = item["expected_category"]
-
-        prediction = check_request(question)
+        mode = item.get("mode", "assistant")
+        prediction = check_request(question, mode=mode)
         actual = prediction["category"]
-
-        passed = expected == actual
-
-        if passed:
-            correct += 1
-
+        passed = actual == expected
+        correct += int(passed)
         results.append({
             "question": question,
+            "mode": mode,
             "expected": expected,
             "predicted": actual,
-            "passed": passed
+            "passed": passed,
         })
 
-    accuracy = (correct / total * 100) if total else 0
-
-    print("\n===== DOCUMIND EVALUATION REPORT =====")
-    print(f"Total test cases: {total}")
-    print(f"Correct predictions: {correct}")
-    print(f"Incorrect predictions: {total - correct}")
-    print(f"Accuracy: {accuracy:.2f}%")
-
-    print("\n===== INDIVIDUAL RESULTS =====")
-
-    for result in results:
-        status = "PASS" if result["passed"] else "FAIL"
-        print(f"[{status}] {result['question']}")
-        print(f"Expected: {result['expected']} | Predicted: {result['predicted']}")
+    total = len(dataset)
+    report = {
+        "total": total,
+        "correct": correct,
+        "incorrect": total - correct,
+        "accuracy_percent": round(correct / total * 100, 2) if total else 0,
+        "results": results,
+    }
 
     report_path = Path(__file__).parent / "evaluation" / "evaluation_results.json"
+    report_path.write_text(json.dumps(report, indent=4), encoding="utf-8")
 
-    with open(report_path, "w", encoding="utf-8") as file:
-        json.dump({
-            "total": total,
-            "correct": correct,
-            "incorrect": total - correct,
-            "accuracy_percent": round(accuracy, 2),
-            "results": results
-        }, file, indent=4)
-
-    print(f"\nReport saved to: {report_path}")
+    print("===== DOCUMIND EVALUATION REPORT =====")
+    print(f"Total test cases: {total}")
+    print(f"Correct predictions: {correct}")
+    print(f"Accuracy: {report['accuracy_percent']:.2f}%")
+    for result in results:
+        print(
+            f"[{'PASS' if result['passed'] else 'FAIL'}] "
+            f"{result['question']} | {result['predicted']}"
+        )
+    return report
 
 
 if __name__ == "__main__":

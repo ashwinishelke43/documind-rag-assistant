@@ -1,68 +1,71 @@
+"""PDF extraction and page-aware chunking."""
+
+from __future__ import annotations
+
+from io import BytesIO
+from typing import BinaryIO, Any
 
 from pypdf import PdfReader
 
 
-def extract_text_from_pdf(pdf_file):
-    """
-    Extract text from a PDF file page by page.
-    Returns a list containing page text and page numbers.
-    """
-    reader = PdfReader(pdf_file)
-    pages = []
+def extract_text_from_pdf(pdf_file: bytes | BinaryIO) -> list[dict[str, Any]]:
+    """Extract readable text page by page, preserving original page numbers."""
+    source = BytesIO(pdf_file) if isinstance(pdf_file, (bytes, bytearray)) else pdf_file
+    reader = PdfReader(source)
 
+    if reader.is_encrypted:
+        try:
+            reader.decrypt("")
+        except Exception as exc:
+            raise ValueError("This PDF is password-protected and could not be opened.") from exc
+
+    pages: list[dict[str, Any]] = []
     for page_number, page in enumerate(reader.pages, start=1):
-        text = page.extract_text() or ""
-
-        if text.strip():
-            pages.append({
-                "text": text.strip(),
-                "page": page_number
-            })
-
+        page_text = (page.extract_text() or "").strip()
+        if page_text:
+            pages.append({"text": page_text, "page": page_number})
     return pages
 
 
-def split_into_chunks(text, chunk_size=500, overlap=100):
-    """
-    Split text into smaller chunks with a small overlap.
-    """
+def split_into_chunks(
+    text: str,
+    chunk_size: int = 450,
+    overlap: int = 70,
+) -> list[str]:
+    """Split text into overlapping word chunks without losing page attribution."""
     if chunk_size <= 0:
         raise ValueError("chunk_size must be greater than zero")
-
     if overlap < 0 or overlap >= chunk_size:
-        raise ValueError("overlap must be between 0 and chunk_size")
+        raise ValueError("overlap must be between zero and chunk_size - 1")
 
     words = text.split()
-    chunks = []
-    start = 0
+    if not words:
+        return []
 
-    while start < len(words):
-        end = start + chunk_size
-        chunk = " ".join(words[start:end])
-
-        if chunk.strip():
+    chunks: list[str] = []
+    step = chunk_size - overlap
+    for start in range(0, len(words), step):
+        chunk = " ".join(words[start : start + chunk_size]).strip()
+        if chunk:
             chunks.append(chunk)
-
-        start += chunk_size - overlap
-
+        if start + chunk_size >= len(words):
+            break
     return chunks
 
 
-def process_pdf(pdf_file, filename):
-    """
-    Extract PDF text and create chunks with source information.
-    """
+def process_pdf(pdf_file: bytes | BinaryIO, filename: str) -> list[dict[str, Any]]:
+    """Return chunk records containing text, source filename, and PDF page."""
     pages = extract_text_from_pdf(pdf_file)
-    all_chunks = []
+    all_chunks: list[dict[str, Any]] = []
 
     for page_data in pages:
-        chunks = split_into_chunks(page_data["text"])
-
-        for chunk in chunks:
-            all_chunks.append({
-                "text": chunk,
-                "source": filename,
-                "page": page_data["page"]
-            })
+        for chunk in split_into_chunks(page_data["text"]):
+            all_chunks.append(
+                {
+                    "text": chunk,
+                    "source": filename,
+                    "page": page_data["page"],
+                }
+            )
 
     return all_chunks

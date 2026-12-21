@@ -1,369 +1,364 @@
-import streamlit as st
+"""DocuMind AI — natural chat + grounded PDF tutor."""
 
+from __future__ import annotations
+
+import streamlit as st
+from sentence_transformers import SentenceTransformer
+
+from ai_engine import AIEngine, AIServiceError
+from config import EMBEDDING_MODEL_NAME, MAX_HISTORY_MESSAGES, OLLAMA_MODEL
 from document_processor import process_pdf
-from rag_engine import RAGEngine
 from guardrails import check_request
-from token_tracker import estimate_tokens, record_usage
+from intent_router import is_document_request, is_summary_request
+from rag_engine import RAGEngine
+from token_tracker import record_usage
 
 st.set_page_config(
     page_title="DocuMind AI",
     page_icon="🧠",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+    .stApp { background: #ffffff; color: #172033; }
+    [data-testid="stSidebar"] {
+        background: #f7f8fa;
+        border-right: 1px solid #e8ebf0;
+    }
+    [data-testid="stSidebar"] * { color: #172033; }
+    .block-container {
+        max-width: 1100px;
+        padding-top: 2rem;
+        padding-bottom: 5rem;
+    }
+    .dm-title {
+        font-size: 2.2rem;
+        font-weight: 750;
+        letter-spacing: -1px;
+        color: #172033;
+    }
+    .dm-subtitle { color: #697386; font-size: 1rem; }
+    .stChatMessage {
+        border: 1px solid #edf0f4;
+        border-radius: 16px;
+        padding: .65rem;
+    }
+    .stChatInput textarea {
+        color: #172033 !important;
+        background: #ffffff !important;
+    }
+    .stButton > button {
+        border-radius: 10px;
+        border: 1px solid #e1e5eb;
+        min-height: 70px;
+    }
+    .stButton > button:hover { border-color: #aab4c2; }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
 
-# Custom styling
-st.markdown("""
-
-<style>
-.stApp {
-    background: #ffffff;
-    color: #111827;
-}
-
-[data-testid="stSidebar"] {
-    background: #f8fafc;
-    border-right: 1px solid #e5e7eb;
-}
-
-[data-testid="stSidebar"] * {
-    color: #111827 !important;
-}
-
-.main-title {
-    font-size: 34px;
-    font-weight: 700;
-    color: #111827;
-}
-
-.subtitle {
-    color: #6b7280;
-    font-size: 15px;
-}
-
-h1, h2, h3, h4, p, label, span {
-    color: #111827;
-}
-
-.stChatMessage {
-    background: #f8fafc;
-    border-radius: 14px;
-    border: 1px solid #eeeeee;
-}
-
-.stButton > button {
-    background: #ffffff;
-    color: #111827;
-    border: 1px solid #e5e7eb;
-    border-radius: 14px;
-    padding: 18px;
-    min-height: 85px;
-    text-align: left;
-}
-
-.stButton > button:hover {
-    border-color: #9ca3af;
-    background: #f9fafb;
-    color: #111827;
-}
-
-.stChatInput textarea {
-    color: #111827 !important;
-    background: #ffffff !important;
-}
-</style>
-
-""", unsafe_allow_html=True)
+@st.cache_resource(show_spinner="Loading the PDF understanding model...")
+def load_embedding_model():
+    return SentenceTransformer(EMBEDDING_MODEL_NAME)
 
 
-# Load the embedding model once
-@st.cache_resource
-def load_rag_engine():
-    return RAGEngine()
+def get_rag_engine():
+    if st.session_state.get("rag_engine") is None:
+        st.session_state.rag_engine = RAGEngine(model=load_embedding_model())
+    return st.session_state.rag_engine
 
 
-rag = load_rag_engine()
+def init_state():
+    defaults = {
+        "messages": [],
+        "documents_ready": False,
+        "document_names": [],
+        "document_chunks": [],
+        "rag_engine": None,
+        "last_mode": None,
+        "last_error": None,
+    }
+    for key, value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = value
 
 
-# Session state
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+def show_sources(sources):
+    if not sources:
+        return
+    grouped = {}
+    for item in sources:
+        grouped.setdefault(item["source"], [])
+        if item["page"] not in grouped[item["source"]]:
+            grouped[item["source"]].append(item["page"])
 
-if "documents_ready" not in st.session_state:
-    st.session_state.documents_ready = False
+    label = ", ".join(
+        f"{name} (pages {', '.join(map(str, sorted(pages)))})"
+        for name, pages in grouped.items()
+    )
+    with st.expander(f"📚 Sources used: {label}", expanded=False):
+        for item in sources:
+            st.markdown(f"**{item['source']} — Page {item['page']}**")
+            excerpt = item.get("text", "")
+            if excerpt:
+                st.caption(excerpt[:1200] + ("..." if len(excerpt) > 1200 else ""))
+            st.divider()
 
-if "document_names" not in st.session_state:
-    st.session_state.document_names = []
 
+def save_usage(usage):
+    if not usage:
+        return
+    record_usage(
+        input_tokens=int(usage.get("input_tokens", 0)),
+        output_tokens=int(usage.get("output_tokens", 0)),
+        model=str(usage.get("model", OLLAMA_MODEL)),
+    )
+
+
+init_state()
+ai = AIEngine()
 
 # Sidebar
 with st.sidebar:
+    st.markdown("## 🧠 DocuMind AI")
+    st.caption("Your knowledge. One intelligent workspace.")
 
-    st.title("🧠 DocuMind AI")
-
-    st.caption("Your Knowledge. One Intelligent Workspace.")
-
-    st.divider()
-
-    if st.button("＋ New Chat", use_container_width=True):
+    if st.button("＋ New chat", use_container_width=True, type="primary"):
         st.session_state.messages = []
+        st.session_state.last_mode = None
         st.rerun()
 
-    st.subheader("My Documents")
-
+    st.divider()
+    st.markdown("### My documents")
     uploaded_files = st.file_uploader(
-        "Upload your PDF files",
+        "Upload PDF documents",
         type=["pdf"],
         accept_multiple_files=True,
-        key="pdf_upload"
+        key="pdf_upload",
+        help="You can upload one or more text-based PDFs.",
     )
 
-    if st.button("Process Documents", use_container_width=True):
-
+    if st.button("Process documents", use_container_width=True):
         if not uploaded_files:
-            st.warning("Please upload at least one PDF.")
-
+            st.warning("Please select at least one PDF first.")
         else:
-            all_chunks = []
-            document_names = []
+            try:
+                rag = get_rag_engine()
+                all_chunks = []
+                document_names = []
+                failures = []
 
-            with st.spinner("Reading and understanding documents..."):
-
-                for pdf in uploaded_files:
-                    pdf.seek(0)
-
-                    chunks = process_pdf(pdf, pdf.name)
-
-                    all_chunks.extend(chunks)
-                    document_names.append(pdf.name)
+                progress = st.progress(0, text="Reading your PDFs...")
+                for index, pdf in enumerate(uploaded_files):
+                    try:
+                        chunks = process_pdf(pdf.getvalue(), pdf.name)
+                        if chunks:
+                            all_chunks.extend(chunks)
+                            document_names.append(pdf.name)
+                        else:
+                            failures.append(
+                                f"{pdf.name}: no selectable text was found. "
+                                "This may be a scanned PDF."
+                            )
+                    except Exception as exc:
+                        failures.append(f"{pdf.name}: {exc}")
+                    progress.progress(
+                        (index + 1) / len(uploaded_files),
+                        text=f"Read {index + 1}/{len(uploaded_files)} PDF(s)",
+                    )
 
                 if all_chunks:
-                    rag.documents = []
-                    rag.embeddings = None
+                    rag.clear_documents()
                     rag.add_documents(all_chunks)
-
-                    st.session_state.documents_ready = True
+                    st.session_state.document_chunks = all_chunks
                     st.session_state.document_names = document_names
-                    st.session_state.messages = []
-
+                    st.session_state.documents_ready = True
                     st.success(
-                        f"Processed {len(all_chunks)} document chunks!"
+                        f"Ready! Read {len(document_names)} PDF(s) and "
+                        f"created {len(all_chunks)} searchable sections."
                     )
-
                 else:
-                    st.error(
-                        "No readable text found in these PDFs."
-                    )
+                    st.session_state.documents_ready = False
+                    st.error("No readable PDF text could be processed.")
+
+                for failure in failures:
+                    st.warning(failure)
+            except Exception as exc:
+                st.error(f"Could not process the PDFs: {exc}")
 
     if st.session_state.document_names:
-
-        st.divider()
-        st.caption("UPLOADED FILES")
-
+        st.caption(
+            f"{len(st.session_state.document_names)} PDF(s) ready for questions"
+        )
         for name in st.session_state.document_names:
-            st.write("📄 " + name)
+            st.write(f"📄 {name}")
+
+        if st.button("Remove all documents", use_container_width=True):
+            if st.session_state.rag_engine is not None:
+                st.session_state.rag_engine.clear_documents()
+            st.session_state.document_chunks = []
+            st.session_state.document_names = []
+            st.session_state.documents_ready = False
+            st.session_state.last_mode = None
+            st.rerun()
 
     st.divider()
-
-    st.caption("AI-powered document workspace")
-
+    st.caption("AI model")
+    st.write(f"Local model: `{OLLAMA_MODEL}`")
+    st.caption("Runs through Ollama on this computer. No OpenAI API key required.")
 
 # Main workspace
+st.markdown('<div class="dm-title">DocuMind AI</div>', unsafe_allow_html=True)
 st.markdown(
-    '<div class="main-title">DocuMind AI</div>',
-    unsafe_allow_html=True
+    '<div class="dm-subtitle">Explore your knowledge through intelligent conversations.</div>',
+    unsafe_allow_html=True,
 )
-
-st.markdown(
-    '<div class="subtitle">Explore your knowledge through intelligent conversations.</div>',
-    unsafe_allow_html=True
-)
-
 st.write("")
 
-
-# Welcome screen
-
-# Welcome screen
-suggested_question = None
+if st.session_state.documents_ready:
+    c1, c2 = st.columns(2)
+    c1.metric("Documents", len(st.session_state.document_names))
+    c2.metric("Indexed sections", len(st.session_state.document_chunks))
 
 if not st.session_state.messages:
-
-    st.markdown(
-        "## What would you like to understand today?"
-    )
-
+    st.markdown("### What would you like to understand today?")
     st.write(
-        "Upload your documents and explore them with AI."
+        "Chat naturally with DocuMind, or upload PDFs to get clear explanations, "
+        "summaries, study notes and cited answers."
     )
-
     col1, col2, col3 = st.columns(3)
-
     with col1:
-        if st.button(
-            "📚 Ask your documents\n\nFind answers from your PDFs",
-            use_container_width=True
-        ):
-            suggested_question = (
-                "What are the main topics covered in my uploaded documents?"
-            )
-
+        ask_docs = st.button(
+            "📚 Ask your documents\n\nGet an answer from your PDFs",
+            use_container_width=True,
+        )
     with col2:
-        if st.button(
-            "🔍 Discover information\n\nFind important details",
-            use_container_width=True
-        ):
-            suggested_question = (
-                "Find the most important information and facts in my uploaded documents."
-            )
-
+        discover = st.button(
+            "🔎 Discover information\n\nUnderstand the main ideas",
+            use_container_width=True,
+        )
     with col3:
-        if st.button(
-            "📝 Explore key points\n\nUnderstand the main ideas",
-            use_container_width=True
-        ):
-            suggested_question = (
-                "Explain the key points and main ideas from my uploaded documents."
-            )
+        study = st.button(
+            "📝 Create study notes\n\nPrepare for revision",
+            use_container_width=True,
+        )
+    suggested_question = None
+    if ask_docs:
+        suggested_question = "What are the main topics covered in my uploaded documents?"
+    elif discover:
+        suggested_question = "Give me the most important points from my uploaded PDFs."
+    elif study:
+        suggested_question = "Create simple study notes from my uploaded PDFs."
+else:
+    suggested_question = None
 
-
-
-# Display conversation history
+# Existing conversation
 for message in st.session_state.messages:
-
     with st.chat_message(message["role"]):
-
         st.markdown(message["content"])
-
         if message.get("sources"):
+            show_sources(message["sources"])
 
-            for source in message["sources"]:
-
-                with st.expander(
-                    f"📄 {source['source']} | Page {source['page']}"
-                ):
-
-                    st.write(source["text"])
-
-                    st.caption(
-                        f"Similarity score: {source['score']}"
-                    )
-
-
-
-# Chat input
-chat_question = st.chat_input(
-    "Message DocuMind AI..."
-)
-
-question = suggested_question or chat_question
+typed_question = st.chat_input("Message DocuMind AI...")
+question = suggested_question or typed_question
 
 if question:
-
-    st.session_state.messages.append({
-        "role": "user",
-        "content": question
-    })
+    prior_messages = st.session_state.messages[-MAX_HISTORY_MESSAGES:]
+    st.session_state.messages.append({"role": "user", "content": question})
 
     with st.chat_message("user"):
         st.markdown(question)
 
+    mode = "assistant"
     with st.chat_message("assistant"):
+        try:
+            with st.spinner("Thinking and preparing your answer..."):
+                retrieved = []
+                if st.session_state.documents_ready and st.session_state.rag_engine:
+                    rag = st.session_state.rag_engine
+                    contextual_query = rag.build_contextual_query(
+                        question,
+                        prior_messages,
+                    )
+                    retrieved = rag.search(
+                        contextual_query,
+                        top_k=8,
+                        threshold=0.17,
+                    )
 
-        # 1. Check safety and scope before retrieval
-        guardrail_result = check_request(question)
-
-        if not guardrail_result["allowed"]:
-
-            response = guardrail_result["message"]
-            sources = []
-
-            st.warning(response)
-
-        # 2. Check whether documents are uploaded
-        elif not st.session_state.documents_ready:
-
-            response = (
-                "Please upload and process your PDF documents "
-                "before asking document-based questions."
-            )
-
-            sources = []
-            st.info(response)
-
-        else:
-
-            # 3. Retrieve relevant document passages
-            with st.spinner("Searching your documents..."):
-
-                results = rag.search(
-                    question,
-                    top_k=4,
-                    threshold=0.15
+                document_mode = is_document_request(
+                    question=question,
+                    retrieved=retrieved,
+                    history=prior_messages,
+                    last_mode=st.session_state.last_mode,
+                    has_documents=st.session_state.documents_ready,
                 )
+                mode = "document" if document_mode else "assistant"
+                guardrail = check_request(question, mode=mode)
 
-            if results:
+                if not guardrail["allowed"]:
+                    response = guardrail["message"]
+                    sources = []
+                    usage = {}
+                elif document_mode and not st.session_state.documents_ready:
+                    response = (
+                        "I can answer that from a PDF, but no document is uploaded yet. "
+                        "Upload a PDF in the sidebar, or ask me as a general question."
+                    )
+                    sources = []
+                    usage = {}
+                elif document_mode and is_summary_request(question):
+                    response, sources, usage = ai.summarize_documents(
+                        st.session_state.document_chunks,
+                        question,
+                    )
+                elif document_mode:
+                    response, sources, usage = ai.answer_from_documents(
+                        question,
+                        retrieved,
+                        prior_messages,
+                    )
+                else:
+                    response, usage = ai.answer_general(
+                        question,
+                        prior_messages,
+                    )
+                    sources = []
 
-                response = (
-                    "I found relevant information in your uploaded "
-                    "documents. Here are the passages supporting "
-                    "your question. Please verify the sources below."
-                )
-
-                sources = results
-
+                save_usage(usage)
                 st.markdown(response)
+                if sources:
+                    show_sources(sources)
 
-                for source in sources:
+                if usage:
+                    st.caption(
+                        f"Model: {usage.get('model', OLLAMA_MODEL)} · "
+                        f"Tokens: {usage.get('total_tokens', 0):,} · "
+                        f"Model calls: {usage.get('model_calls', 1)}"
+                    )
 
-                    with st.expander(
-                        f"📄 {source['source']} | Page {source['page']}"
-                    ):
+        except AIServiceError as exc:
+            response = f"**AI setup issue:** {exc}"
+            sources = []
+            st.error(response)
+        except Exception as exc:
+            response = (
+                "Something went wrong while preparing the answer. "
+                f"Technical detail: `{type(exc).__name__}: {exc}`"
+            )
+            sources = []
+            st.error(response)
 
-                        st.write(source["text"])
-
-                        st.caption(
-                            f"Similarity score: {source['score']}"
-                        )
-
-                st.caption(
-                    "These are retrieved passages, not AI-generated "
-                    "answers. No unsupported answer has been generated."
-                )
-
-                # 4. Measure local retrieval token estimates
-                input_text = question + "\n" + "\n".join(
-                    source["text"] for source in sources
-                )
-
-                output_text = response
-
-                usage = record_usage(
-                    input_tokens=estimate_tokens(input_text),
-                    output_tokens=estimate_tokens(output_text),
-                    model="local-rag-estimate"
-                )
-
-                st.caption(
-                    f"Estimated processing tokens: "
-                    f"{usage['total_tokens']} "
-                    "(local estimate, not API billing tokens)"
-                )
-
-            else:
-
-                response = (
-                    "I couldn't find sufficiently relevant information "
-                    "in your uploaded documents. Please try rephrasing "
-                    "your question or upload a more relevant document."
-                )
-
-                sources = []
-                st.info(response)
-
-    # 5. Save conversation
-    st.session_state.messages.append({
-        "role": "assistant",
-        "content": response,
-        "sources": sources
-    })
+    st.session_state.messages.append(
+        {
+            "role": "assistant",
+            "content": response,
+            "sources": sources,
+        }
+    )
+    st.session_state.last_mode = mode

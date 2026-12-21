@@ -1,123 +1,134 @@
-# DocuMind AI — Conversational RAG Assistant
+# DocuMind AI
+**Your knowledge. One intelligent workspace.**
 
-DocuMind AI is a Streamlit application that lets you upload multiple PDF files, search their contents semantically, and ask questions with page-level source references.
+DocuMind AI is a Streamlit application with two connected capabilities:
+1. A natural general-purpose chat assistant.
+2. A PDF tutor that retrieves evidence, explains it in simple language, and creates full-document summaries and study materials.
 
-## Features
+## What is fixed in this version
 
-- Multi-PDF upload and page-aware text extraction.
-- Semantic retrieval with `all-MiniLM-L6-v2`.
-- Overlapping text chunks with filename and page metadata.
-- Optional OpenAI-powered conversational answers with source citations.
-- Grounded-answer instruction and a clear missing-information fallback.
-- Follow-up context from recent messages.
-- Greetings and basic assistant conversation.
-- Summaries, key points, study notes, FAQs, quizzes, explanations, and comparisons through natural-language prompts.
-- Multiple chat sessions, chat renaming, clearing and deletion.
-- Document removal and re-indexing.
-- Light, white Streamlit interface.
-- Transparent extractive fallback when no API key is configured.
-- Basic automated tests.
+- Normal questions are sent to a real language model instead of being blocked as off-topic.
+- PDF questions receive generated explanations, not raw retrieved paragraphs.
+- PDF summaries and important-point requests analyse all extracted chunks through a map/reduce workflow.
+- Answers show source filenames and page numbers. Original snippets are hidden in expandable source details.
+- Follow-up questions can reuse the previous document context.
+- Unsafe requests remain blocked.
+- Ollama token usage is logged from the local model response.
+- No OpenAI API key is required.
 
-## Project structure
+## Requirements
 
-```text
-documind-rag-assistant/
-├── app.py
-├── document_processor.py
-├── rag_engine.py
-├── requirements.txt
-├── .env.example
-├── .gitignore
-├── README.md
-└── tests/
-    ├── __init__.py
-    ├── test_document_processor.py
-    └── test_rag_engine.py
-```
+- Windows 10/11
+- Python 3.11+ (the original project used Python 3.14; keep your existing environment if its packages work)
+- The configured small model has 1.4 GB of model weights; actual RAM use is higher and depends on your system and context length.
+- Internet access for the one-time installation/model downloads
 
-## Setup (Windows PowerShell)
+## One-time setup
 
-Open PowerShell in the project folder.
+### 1. Install Ollama
+
+Download and install Ollama for Windows:
+https://ollama.com/download/windows
+
+Ollama starts a local service on `http://localhost:11434`.
+
+### 2. Download the model
+
+Open PowerShell and run:
 
 ```powershell
-py -3.14 -m venv .venv
-.\.venv\Scripts\Activate.ps1
+ollama pull qwen3:1.7b
+```
+
+Test the model:
+
+```powershell
+ollama run qwen3:1.7b
+```
+
+Ask it a test question. Type `/bye` to exit.
+
+### 3. Install Python dependencies
+
+Open PowerShell in this project folder:
+
+```powershell
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-If PowerShell blocks activation, use the environment's Python directly:
+The first PDF processing run downloads the `all-MiniLM-L6-v2` embedding model once.
 
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m streamlit run app.py
-```
-
-## Configure generated answers (optional)
-
-1. Copy `.env.example` and rename the copy to `.env`.
-2. Add your OpenAI API key to `OPENAI_API_KEY`.
-3. Keep `.env` private; it is excluded by `.gitignore`.
-4. Run the app again.
-
-Without an API key, DocuMind still extracts, indexes, searches, and displays relevant source passages. It does not pretend that an LLM-generated answer was produced.
-
-## Run
+### 4. Start the app
 
 ```powershell
 python -m streamlit run app.py
 ```
 
-Open the local URL printed by Streamlit (usually `http://localhost:8501`).
+Open the local URL printed by Streamlit. After Ollama is installed, you can also use `./run_documind.ps1` from PowerShell to activate/create the environment, check/download the model, install dependencies and launch the app.
 
-## Run tests
+## How routing works
+
+- No relevant PDF context: answer as a normal AI conversation.
+- User asks to summarise, extract key points, create notes, FAQs or likely exam questions: analyse every extracted PDF chunk, then consolidate the results.
+- Relevant PDF evidence is found for a question: generate a simple explanation grounded in those passages.
+- Follow-up wording such as "explain it again" can reuse the previous document topic.
+- Unsafe instructions are blocked. General chat is not blocked merely because it is unrelated to the uploaded PDF.
+
+## PDF behaviour and citations
+
+- Text is extracted page by page.
+- Each chunk retains its original filename and page.
+- Ordinary document questions retrieve relevant chunks and generate an explanation.
+- Whole-document tasks use a map/reduce process over all chunks rather than just the top few search results.
+- Raw source passages are not used as the visible answer. They are available inside an expandable Sources section.
+
+Scanned/image-only PDFs may not contain extractable text. OCR is not included in this version; such PDFs will be reported as having no selectable text.
+
+## Evaluation
+
+Run:
 
 ```powershell
-python -m pytest -q
+pytest -q
+python evaluator.py
 ```
 
-Tests use a small fake embedding model and do not download the transformer model.
+The evaluator checks safety and routing categories. It does **not** claim to measure the factual quality of a running language model. For that, evaluate the app with a known PDF and compare answers against its actual pages.
+
+## Configuration
+
+Copy `.env.example` to `.env` only if you need to change local model settings. The default works without a key:
+
+```text
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=qwen3:1.7b
+OLLAMA_TIMEOUT_SECONDS=240
+OLLAMA_CONTEXT_LENGTH=8192
+```
 
 ## Important limitations
 
-- Scanned/image-only PDFs need OCR; this version extracts embedded PDF text.
-- Semantic search quality depends on document text quality and the embedding model.
-- Hinglish and heavily misspelled queries may retrieve less accurately than clear English queries.
-- OpenAI-generated answers require a valid API key and network access.
-- Uploaded files and chats currently live in Streamlit session state; persistent database-backed accounts/history are not included.
-- Source citations identify retrieved filename and page metadata. Always verify critical information in the original PDF.
+- A 1.7B local model is a compact model selected to reduce memory pressure on an 8 GB laptop. Response quality and speed will be below larger cloud models.
+- If a PDF is very long, full-document analysis requires multiple local model calls and can take longer.
+- The app requires Ollama to be running for generated chat answers.
+- No app can reliably answer details that are absent from a PDF; DocuMind should say when the evidence is missing.
 
-## Deployment
+## Privacy and cost
 
-For Streamlit Community Cloud or another host:
-1. Push the project to a Git repository without `.env`, virtual environments, or private documents.
-2. Add `OPENAI_API_KEY` and `OPENAI_MODEL` using the host's secrets/environment settings.
-3. Set the app entry point to `app.py`.
-4. Ensure the host can install dependencies from `requirements.txt`.
+The configured model runs locally through Ollama. Prompts and PDF text are sent to the local Ollama service, not to OpenAI. Local inference has no per-token API charge, but uses your computer's RAM/CPU and storage.
 
 
-## Troubleshooting: greetings and API rate limits
+## Local model performance settings
 
-DocuMind handles common greetings (for example, `hi`, `hello`, and `how are you`) locally, without calling OpenAI. Phrases with polite lead-ins such as `okay, how are you?` are also recognized.
+The Qwen3 Ollama requests disable reasoning using Ollama's API-level `think: false`
+field (not a prompt-only instruction). The default context length is 4096 tokens,
+the model is kept loaded for 10 minutes between requests, and responses are capped
+at 768 generated tokens by default. The request timeout is 480 seconds to allow
+longer full-document analysis on CPU-only laptops.
 
-If a normal general-chat request reports `RateLimitError`, the OpenAI account may have reached a request/token rate limit or exhausted its available API quota. Check the API usage and billing/limits for the account associated with the key. ChatGPT subscriptions and OpenAI API billing are separate. Do not paste your API key into chat or commit it to GitHub.
-
-After changing `.env` or Python files, stop Streamlit with `Ctrl+C` in its terminal and restart:
-
-```powershell
-python -m streamlit run app.py
-```
-
-
-## Universal PDF support and retrieval improvements
-
-DocuMind is not tied to a sample internship report. Upload any text-based PDF (such as notes, textbooks, research papers, manuals, or reports). Each uploaded file is processed dynamically, and chunks retain the original filename and page number.
-
-Recent improvements:
-- Smaller overlapping page-level chunks for more focused retrieval.
-- Hybrid retrieval combines sentence embeddings with keyword matching, including broad study requests such as important topics and definitions.
-- Old chat messages are no longer mixed into document search queries, preventing unrelated prior messages from polluting retrieval.
-- Answers remain grounded in retrieved passages and preserve source-page references.
-- If the OpenAI API reaches a rate limit/quota or the key is invalid, DocuMind displays a clear message and still shows retrieved PDF passages when available.
-
-Note: scanned/image-only PDFs may require OCR; this version extracts selectable PDF text. OpenAI-generated explanations require a valid API key with available API usage. ChatGPT subscriptions and OpenAI API billing are separate.
+These defaults can be overridden in `.env`:
+- `OLLAMA_CONTEXT_LENGTH`
+- `OLLAMA_KEEP_ALIVE`
+- `OLLAMA_NUM_PREDICT`
+- `OLLAMA_TIMEOUT_SECONDS`
